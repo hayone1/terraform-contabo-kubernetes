@@ -216,7 +216,7 @@ locals {
       metadata = {
         name        = "public"
         namespace   = "gateway"
-        annotations = { "external-dns.kubernetes.io/target" = join(",", local.ingress_public_ipv4) }
+        annotations = { "external-dns.kubernetes.io/target" = join(",", local.gateway_dns_targets) }
       }
       spec = {
         gatewayClassName = "cilium"

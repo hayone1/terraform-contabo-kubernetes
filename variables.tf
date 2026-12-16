@@ -471,7 +471,7 @@ variable "longhorn" {
 
 variable "gateway_api" {
   description = <<-EOT
-    The Gateway API of Cilium, the ingress of the cluster. Contabo has no load balancer, so Envoy of Cilium listens on the ports 80 and 443 of the ingress nodes (host network mode). The module opens both ports on the ingress nodes.
+    The Gateway API of Cilium, the ingress of the cluster. Envoy of Cilium listens on the ports 80 and 443 of the ingress nodes (host network mode). The module opens both ports on the ingress nodes. load_balancer can put a Contabo load balancer in front of port 443.
     crds_version is the version of the Gateway API CRDs (standard channel) that the module installs.
     With domain, for example "apps.example.com", and cert_manager, the module also creates the Gateway "public" in the namespace "gateway". The Gateway has HTTP and HTTPS listeners for the domain and every name below the domain, and cert-manager gets a wildcard certificate for them from certificate_issuer. Routes from every namespace can use the Gateway.
   EOT
@@ -554,6 +554,70 @@ variable "external_dns" {
     condition     = contains(["sync", "upsert-only"], var.external_dns.policy)
     error_message = "external_dns.policy must be \"sync\" or \"upsert-only\"."
   }
+}
+
+variable "load_balancer" {
+  description = <<-EOT
+    A Contabo load balancer in front of the Gateway. **This feature is not stable.** The Contabo load balancer is part of Contabo Labs. Contabo can change the load balancer or its API at any time, and Contabo gives no SLA. Do not use the load balancer for traffic that must not stop.
+    The load balancer gets its own public IPv4 address. The load balancer passes the TLS connections on port 443 to Envoy on port 443 of the ingress nodes. Envoy keeps the wildcard certificate of the Gateway, so the load balancer does not see the traffic. The module sets the servers of the load balancer to the ingress nodes.
+    With point_dns = true, external-dns points the names of the routes to the address of the load balancer instead of the addresses of the ingress nodes. The load balancer has only port 443, so plain HTTP on port 80 does not work through the load balancer. A browser that opens http://<name> gets no answer. Most browsers try HTTPS first today, but old links with http:// fail. Set point_dns = false to create the load balancer without moving the DNS records, for example to test the load balancer first.
+    During the Labs phase, Contabo allows only 1 load balancer in each location, and the only location is EU. If the account already has a load balancer, import the load balancer: add an import block with "to = module.<name>.contabo_load_balancer.ingress[0]" and the id of the load balancer.
+    accept_labs_conditions must be true to create a load balancer. With true, you accept the no-SLA notice of Contabo Labs and the general terms of Contabo. An imported load balancer does not need the value.
+    Contabo has no API call that deletes a load balancer at once. With cancel_on_destroy = true, a destroy cancels the load balancer. Contabo keeps a cancelled load balancer for about 1 month, and during that time the account cannot create another load balancer. With the default false, a destroy keeps the load balancer, and a new cluster can import the load balancer again.
+    algorithm is "round_robin" or "least_conn". name is the name of the load balancer. The default is the cluster name.
+    The load balancer has no active health checks. When an ingress node stops, the load balancer still sends connections to the node until the connections fail. In a test, about 17% of the requests failed while 1 of 2 servers did not answer.
+  EOT
+  type = object({
+    enabled                = optional(bool, false)
+    accept_labs_conditions = optional(bool, false)
+    point_dns              = optional(bool, true)
+    name                   = optional(string)
+    algorithm              = optional(string, "round_robin")
+    cancel_on_destroy      = optional(bool, false)
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = contains(["round_robin", "least_conn"], var.load_balancer.algorithm)
+    error_message = "load_balancer.algorithm must be \"round_robin\" or \"least_conn\"."
+  }
+  validation {
+    condition     = var.load_balancer.name == null || can(regex("^[A-Za-z0-9 _-]{1,64}$", coalesce(var.load_balancer.name, "-")))
+    error_message = "load_balancer.name must have 1 to 64 letters, digits, spaces, underscores or hyphens."
+  }
+}
+
+variable "contabo_ccm" {
+  description = <<-EOT
+    The Contabo cloud controller manager (hayone1/contabo-cloud-controller-manager). **This feature is not stable**, because the controller uses the Contabo load balancer of Contabo Labs.
+    The controller creates a Contabo load balancer for every Service of type LoadBalancer with spec.loadBalancerClass = "contabo.com/load-balancer". The controller does not change Services without this class and does not change the nodes. The Talos cloud controller manager still initializes the nodes. Annotations of the Service set the protocol, the port and the nodes of the load balancer. See the README of the controller.
+    accept_labs_conditions lets the controller create load balancers. With true, you accept the no-SLA notice of Contabo Labs and the general terms of Contabo. Without the value, a Service can still use an existing load balancer with the annotation load-balancer.contabo.com/id.
+    During the Labs phase, an account can have only 1 load balancer in each location. If load_balancer.enabled is true, that 1 load balancer is the load balancer of the Gateway, and the controller cannot create another load balancer.
+  EOT
+  type = object({
+    enabled                = optional(bool, false)
+    chart_version          = optional(string, "0.1.0")
+    accept_labs_conditions = optional(bool, false)
+    helm_values            = optional(any, {})
+  })
+  default  = {}
+  nullable = false
+}
+
+variable "contabo_ccm_credentials" {
+  description = <<-EOT
+    Contabo API credentials for the Contabo cloud controller manager: client_id, client_secret, api_user and api_password. The module stores them in the Secret "contabo-ccm-credentials" in the namespace kube-system.
+    The Secret is an inline manifest, so the credentials are also in the Talos configuration of the control plane nodes and in the Terraform state. Use a Contabo user whose role allows only the instances (read) and the load balancers, because the credentials of your main user can cancel every server.
+  EOT
+  type = object({
+    client_id     = string
+    client_secret = string
+    api_user      = string
+    api_password  = string
+  })
+  default   = null
+  sensitive = true
 }
 
 variable "tailscale" {

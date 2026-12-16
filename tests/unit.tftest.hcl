@@ -43,6 +43,9 @@ mock_provider "contabo" {
   mock_resource "contabo_secret" {
     defaults = { id = "42" }
   }
+  mock_resource "contabo_load_balancer" {
+    defaults = { id = "5ef3a4f7-a361-4b66-88cf-893846193ed5", ipv4 = "198.51.100.80", status = "active" }
+  }
 }
 
 mock_provider "talos" {
@@ -556,6 +559,120 @@ run "gateway_with_certificates_and_dns" {
     condition     = local.external_dns_domains == tolist(["apps.example.com"])
     error_message = "external-dns must default to the domain of the Gateway."
   }
+}
+
+run "load_balancer_in_front_of_the_gateway" {
+  command = plan
+
+  variables {
+    worker_pools            = [{ name = "w", product_id = "V91", count = 2 }]
+    gateway_api             = { enabled = true, domain = "apps.example.com" }
+    cert_manager            = { enabled = true, acme_email = "admin@example.com" }
+    external_dns            = { enabled = true }
+    contabo_dns_credentials = { client_id = "INT-1", client_secret = "s", api_user = "u@example.com", api_password = "p" }
+    load_balancer           = { enabled = true, accept_labs_conditions = true }
+  }
+
+  override_data {
+    target = data.http.gateway_api_crds[0]
+    values = { status_code = 200, response_body = "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n" }
+  }
+
+  assert {
+    condition = (
+      contabo_load_balancer.ingress[0].protocol == "TLS" && contabo_load_balancer.ingress[0].port == 443 &&
+      contabo_load_balancer.ingress[0].name == "test" && !contabo_load_balancer.ingress[0].cancel_on_destroy
+    )
+    error_message = "The load balancer must pass TLS on port 443, use the cluster name and keep the load balancer on destroy."
+  }
+  assert {
+    condition     = length(local.load_balancer_servers) == 2 && alltrue([for ip in local.load_balancer_servers : ip == "203.0.113.10"])
+    error_message = "The servers of the load balancer must be the ingress nodes."
+  }
+  assert {
+    # The mocked workers share 1 address, so the set has 1 server.
+    condition     = [for server in contabo_load_balancer.ingress[0].server : "${server.ip}:${server.port}"] == ["203.0.113.10:443"]
+    error_message = "The servers of the load balancer must use port 443."
+  }
+  assert {
+    condition     = strcontains(local.shared_gateway_manifest, "\"external-dns.kubernetes.io/target\": \"198.51.100.80\"")
+    error_message = "external-dns must point the routes to the load balancer."
+  }
+  assert {
+    condition     = local.public_ports == tolist([80, 443])
+    error_message = "The ingress nodes must keep the ports 80 and 443 open."
+  }
+}
+
+run "load_balancer_without_moving_dns" {
+  command = plan
+
+  variables {
+    gateway_api   = { enabled = true }
+    load_balancer = { enabled = true, accept_labs_conditions = true, point_dns = false, name = "edge" }
+  }
+
+  override_data {
+    target = data.http.gateway_api_crds[0]
+    values = { status_code = 200, response_body = "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n" }
+  }
+
+  assert {
+    condition     = local.gateway_dns_targets == ["203.0.113.10"] && contabo_load_balancer.ingress[0].name == "edge"
+    error_message = "With point_dns = false, the DNS records must keep the addresses of the ingress nodes."
+  }
+}
+
+run "load_balancer_needs_the_gateway" {
+  command = plan
+
+  variables {
+    load_balancer = { enabled = true, accept_labs_conditions = true }
+  }
+
+  expect_failures = [contabo_load_balancer.ingress]
+}
+
+run "load_balancer_algorithm_is_checked" {
+  command = plan
+
+  variables {
+    load_balancer = { enabled = true, algorithm = "sticky" }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "contabo_ccm_for_the_load_balancer_class" {
+  command = plan
+
+  variables {
+    contabo_ccm             = { enabled = true }
+    contabo_ccm_credentials = { client_id = "INT-1", client_secret = "s", api_user = "u@example.com", api_password = "p" }
+  }
+
+  assert {
+    condition     = contains([for manifest in local.inline_manifests : manifest.name], "contabo-cloud-controller-manager")
+    error_message = "The Contabo CCM must be an inline manifest."
+  }
+  assert {
+    condition     = strcontains(local.contabo_ccm_manifest, "contabo-ccm-credentials") && strcontains(local.contabo_ccm_manifest, "u@example.com")
+    error_message = "The Contabo CCM must get the Secret with its credentials."
+  }
+  assert {
+    condition     = length(contabo_load_balancer.ingress) == 0
+    error_message = "The CCM alone must not create a load balancer through Terraform."
+  }
+}
+
+run "contabo_ccm_needs_credentials" {
+  command = plan
+
+  variables {
+    contabo_ccm = { enabled = true }
+  }
+
+  expect_failures = [terraform_data.validation]
 }
 
 run "external_dns_needs_credentials" {

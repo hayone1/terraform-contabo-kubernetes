@@ -4,9 +4,8 @@ terraform {
   required_providers {
     contabo = {
       source = "hayone1/contabo"
-      # 0.3.3 fixes the private network data source
-      # (private_network.existing_id). 0.3.4 is the tested release.
-      version = ">= 0.3.4, < 0.4.0"
+      # 0.4.0 adds the contabo_load_balancer resource (load_balancer).
+      version = ">= 0.4.0, < 0.5.0"
     }
     talos = {
       source  = "siderolabs/talos"

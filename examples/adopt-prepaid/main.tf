@@ -11,7 +11,7 @@ terraform {
   required_providers {
     contabo = {
       source  = "hayone1/contabo"
-      version = ">= 0.3.4, < 0.4.0"
+      version = ">= 0.4.0, < 0.5.0"
     }
   }
 }
