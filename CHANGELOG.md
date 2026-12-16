@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.1 (not released yet)
+
+- The README warns that `load_balancer.point_dns = true` also moves a name that an HTTPRoute shares with a LoadBalancer Service. external-dns keeps only the record of the HTTPRoute, so the other ports of the Service stop working. A first production test lost the mail ports of a mail server in this way.
+
 ## v0.2.0 (2026-12-16)
 
 This release adds the Contabo load balancer. **The load balancer is not stable.** The Contabo load balancer is part of Contabo Labs. Contabo can change the load balancer or its API at any time, and Contabo gives no SLA. Both new settings are off by default.
