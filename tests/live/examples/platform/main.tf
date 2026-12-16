@@ -18,7 +18,7 @@ terraform {
     contabo = {
       source = "hayone1/contabo"
       # 0.3.1 fixes a bucket update that turned public sharing off.
-      version = ">= 0.3.1, < 0.4.0"
+      version = ">= 0.3.1, < 0.5.0"
     }
     helm = {
       source = "hashicorp/helm"

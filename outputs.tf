@@ -115,3 +115,13 @@ output "talos_installer_images" {
   description = "The Talos installer image of every node. Use the image of a node for a manual \"talosctl upgrade\"."
   value       = { for key, node in local.nodes : node.name => local.installer_image[key] }
 }
+
+output "load_balancer" {
+  description = "The id, the IPv4 address and the status of the Contabo load balancer in front of the Gateway, or null when load_balancer.enabled is false. The load balancer is part of Contabo Labs and is not stable."
+  value = local.load_balancer_enabled ? {
+    id          = contabo_load_balancer.ingress[0].id
+    ipv4        = contabo_load_balancer.ingress[0].ipv4
+    status      = contabo_load_balancer.ingress[0].status
+    cancel_date = contabo_load_balancer.ingress[0].cancel_date
+  } : null
+}

@@ -12,12 +12,13 @@ The module works with Terraform 1.9 or newer and with OpenTofu 1.9 or newer.
 - **Talos Linux** on every node, installed from the [Talos Image Factory](https://factory.talos.dev).
 - **A private network.** The nodes talk to each other only through a Contabo private network. Cilium encrypts this traffic with WireGuard.
 - **Two firewalls.** The Contabo firewall filters traffic before the traffic reaches a node. The Talos host firewall filters the traffic again on every node.
-- **Cilium**, the network plugin. Cilium also replaces kube-proxy and gives LoadBalancer services the public addresses of the nodes, because Contabo has no load balancer product.
+- **Cilium**, the network plugin. Cilium also replaces kube-proxy and gives LoadBalancer services the public addresses of the nodes.
 - **The Talos cloud controller manager.** This controller writes the public and private addresses into every Kubernetes node, and the controller approves the certificates that `kubectl logs` and metrics-server need.
 - **metrics-server**, which makes `kubectl top` and the horizontal pod autoscaler work.
 - **Upgrades.** A new Talos version or Kubernetes version upgrades the running cluster one node after the other.
 - **Longhorn (optional).** Longhorn keeps persistent volumes on the disks of the nodes, because Contabo has no cloud volumes. The V2 Data Engine of Longhorn is optional too.
 - **Ingress, certificates and DNS (optional).** The Gateway API of Cilium receives web traffic on the ingress nodes. cert-manager gets certificates from Let's Encrypt, and external-dns creates DNS records in Contabo DNS.
+- **A Contabo load balancer (optional, not stable).** A load balancer of Contabo Labs can receive the HTTPS traffic of the Gateway on its own address. The Contabo cloud controller manager can also create a load balancer for a Service.
 - **Admin access through Tailscale (optional).** Admins reach the Talos API and the Kubernetes API through a tailnet, and the public Kubernetes API can stay closed. The Tailscale Kubernetes operator lets admins log in with their Tailscale identity. The node agent also works with Headscale, a control server that you run yourself.
 - **Backups (optional).** talos-backup saves encrypted etcd snapshots, and Longhorn backs up the volumes, both into a bucket of a Contabo object storage.
 - **Graceful node removal.** Before Terraform erases or cancels a node, the module drains the node, removes the node from etcd and from Kubernetes, and wipes Talos.
@@ -260,7 +261,7 @@ To turn `v2` off again, delete every v2 volume first, because a v2 volume stops 
 
 ## Ingress, certificates and DNS
 
-Contabo has no load balancer. The module therefore lets Envoy, the proxy of Cilium, listen on the ports 80 and 443 of the ingress nodes. The ingress nodes are the workers, or the control plane nodes in a cluster without workers.
+The module lets Envoy, the proxy of Cilium, listen on the ports 80 and 443 of the ingress nodes. The ingress nodes are the workers, or the control plane nodes in a cluster without workers.
 
 ```hcl
 gateway_api  = { enabled = true, domain = "apps.example.com" }
@@ -300,6 +301,69 @@ spec:
 ```
 
 The module writes the DNS credentials into a Kubernetes Secret. The Secret is an inline manifest, so the credentials are also in the Talos configuration of the control plane nodes and in the Terraform state. Use a Contabo user whose role allows only the DNS API. The credentials of your main Contabo user can cancel every server of the account.
+
+## A Contabo load balancer in front of the Gateway
+
+> [!WARNING]
+> **This feature is not stable.** The Contabo load balancer is part of Contabo Labs. Contabo Labs products are tests. Contabo can change the load balancer or its API at any time, and Contabo gives no service level agreement (SLA) for the load balancer. Do not use the load balancer for traffic that must not stop. The setting is off by default. When Contabo makes the load balancer a normal product, the load balancer can become the default of the module.
+
+The module can put a Contabo load balancer in front of the Gateway. The load balancer gets its own public IPv4 address. The load balancer passes the TLS connections on port 443 to Envoy on the ingress nodes, without decryption. Envoy keeps the wildcard certificate of the Gateway. The module keeps the list of servers of the load balancer equal to the list of ingress nodes, so a new or removed worker also changes the load balancer.
+
+```hcl
+gateway_api  = { enabled = true, domain = "apps.example.com" }
+cert_manager = { enabled = true, acme_email = "admin@example.com" }
+external_dns = { enabled = true }
+
+load_balancer = {
+  enabled                = true
+  accept_labs_conditions = true
+}
+```
+
+With `point_dns = true` (the default), external-dns points the names of the routes to the address of the load balancer. The output `load_balancer` shows the address.
+
+### Things to know before you turn on the load balancer
+
+- **Only port 443.** The load balancer passes only port 443. Plain HTTP on port 80 does not work through the load balancer, so the redirect from HTTP to HTTPS of the Gateway is not reachable on the address of the load balancer. A browser that opens an old `http://` link gets no answer. Set `point_dns = false` to create the load balancer without moving the DNS records, for example to test the load balancer first.
+- **1 load balancer for each account.** During the Labs phase, Contabo allows only 1 load balancer in each location, and the only location is `EU`. A cancelled load balancer also counts until its cancel date. If the account already has a load balancer, import the load balancer instead of creating a new one. See [Import an existing load balancer](#import-an-existing-load-balancer).
+- **Acceptance of the conditions.** Contabo creates a load balancer only after you accept the no-SLA notice of Contabo Labs and the general terms of Contabo. `accept_labs_conditions = true` accepts both conditions. An imported load balancer does not need the value.
+- **No active health checks.** The load balancer keeps sending connections to an ingress node that does not answer, until the connections fail. In a test, about 17% of the requests failed while 1 of 2 servers did not answer. Remove a broken ingress node from the cluster quickly.
+- **Other source addresses.** The ingress nodes see connections from Contabo addresses, for example `84.39.150.2`, not from the clients. The load balancer passes TLS without decryption, so the Gateway cannot see the address of the client.
+- **The ports stay open on the nodes.** The module keeps the ports 80 and 443 open on the ingress nodes. Contabo does not publish the source addresses of the load balancer, so the firewalls cannot allow only the load balancer.
+- **A destroy keeps the load balancer.** Contabo has no API call that deletes a load balancer at once. A cancelled load balancer stays for about 1 month and blocks a new load balancer during that time. So by default (`cancel_on_destroy = false`), `terraform destroy` keeps the load balancer, and a new cluster can import the load balancer again.
+
+### Import an existing load balancer
+
+Find the id of the load balancer in the Customer Control Panel or with the data source `contabo_load_balancer`. Then add an import block to your root module, next to the module block:
+
+```hcl
+import {
+  to = module.cluster.contabo_load_balancer.ingress[0]
+  id = "5ef3a4f7-a361-4b66-88cf-893846193ed5"
+}
+```
+
+Run `terraform apply`. Terraform imports the load balancer and then changes the settings and the servers of the load balancer to the settings of the module. Set `load_balancer.name` to the current name of the load balancer, if you want to keep the name.
+
+### Services of type LoadBalancer with the Contabo controller
+
+The module can also install the [Contabo cloud controller manager](https://github.com/hayone1/contabo-cloud-controller-manager) with `contabo_ccm`. The controller creates a Contabo load balancer for every Service with `spec.loadBalancerClass: contabo.com/load-balancer`. The controller does not change Services without this class, so Cilium still gives those Services the addresses of the nodes. The controller is not stable for the same reasons as the load balancer.
+
+```hcl
+contabo_ccm = {
+  enabled                = true
+  accept_labs_conditions = true
+}
+
+contabo_ccm_credentials = {
+  client_id     = "INT-12345678"
+  client_secret = var.contabo_ccm_client_secret
+  api_user      = "lb-user@example.com"
+  api_password  = var.contabo_ccm_api_password
+}
+```
+
+The account can have only 1 load balancer. If `load_balancer.enabled` is true, the Gateway already has that load balancer, and the controller cannot create another one. The module writes the credentials of the controller into the Secret `contabo-ccm-credentials`. The Secret is an inline manifest, so the credentials are also in the Talos configuration and in the Terraform state.
 
 ## Admin access through Tailscale
 
@@ -426,6 +490,9 @@ To restore etcd, download a snapshot, decrypt it with `age -d -i backup-key.txt 
 | `cert_manager` | cert-manager with the Contabo DNS webhook. | off |
 | `external_dns` | external-dns with the Contabo DNS webhook. | off |
 | `contabo_dns_credentials` | Contabo API credentials for cert-manager and external-dns (sensitive). | none |
+| `load_balancer` | A Contabo load balancer in front of the Gateway. Not stable (Contabo Labs). | off |
+| `contabo_ccm` | The Contabo cloud controller manager for Services with the class `contabo.com/load-balancer`. Not stable. | off |
+| `contabo_ccm_credentials` | Contabo API credentials for the Contabo cloud controller manager (sensitive). | none |
 | `workload_identity` | Workload identity settings. | off |
 | `tailscale` | The Tailscale node agent and the Tailscale operator, or Headscale with `login_server`. | off |
 | `tailscale_auth_key` | The auth key of the node agent (sensitive). | none |
@@ -454,6 +521,7 @@ The file [variables.tf](variables.tf) describes every setting in detail.
 | `service_account_issuer` | The issuer of the service account tokens. |
 | `workload_identity` | The issuer address and the Entra ID values, or null. |
 | `talos_installer_images` | The Talos installer image of every node, for manual upgrades. |
+| `load_balancer` | The id, the IPv4 address, the status and the cancel date of the Contabo load balancer, or null. |
 
 ## Costs
 
@@ -461,6 +529,7 @@ The file [variables.tf](variables.tf) describes every setting in detail.
 - The private networking add-on costs money for every node, every month.
 - The module needs no custom image storage, because the module starts Talos from a standard Ubuntu installation.
 - Backups use space in the object storage. Contabo bills the object storage by its size.
+- During the Labs phase, the Contabo load balancer is free. Contabo can start to bill the load balancer later.
 
 ## Security notes
 

@@ -181,6 +181,10 @@ resource "terraform_data" "validation" {
       error_message = "external_dns needs external_dns.domain_filters or gateway_api.domain, so that external-dns only changes the records of your domains."
     }
     precondition {
+      condition     = !var.contabo_ccm.enabled || var.contabo_ccm_credentials != null
+      error_message = "contabo_ccm needs contabo_ccm_credentials, because the controller changes load balancers through the Contabo API."
+    }
+    precondition {
       condition     = var.gateway_api.domain == null || (var.gateway_api.enabled && var.cert_manager.enabled)
       error_message = "gateway_api.domain creates a Gateway with a certificate, so it needs gateway_api.enabled = true and cert_manager.enabled = true."
     }

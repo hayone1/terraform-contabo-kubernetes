@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.0 (not released yet)
+
+This release adds the Contabo load balancer. **The load balancer is not stable.** The Contabo load balancer is part of Contabo Labs. Contabo can change the load balancer or its API at any time, and Contabo gives no SLA. Both new settings are off by default.
+
+- The new input `load_balancer` puts a Contabo load balancer in front of the Gateway. The load balancer passes the TLS connections on port 443 to Envoy on the ingress nodes, and the module keeps the servers of the load balancer equal to the ingress nodes. With `point_dns = true`, external-dns points the names of the routes to the load balancer. The load balancer has no port 80, so plain HTTP does not work through the load balancer. During the Labs phase, an account can have only 1 load balancer, so the README explains how to import an existing load balancer. A destroy keeps the load balancer by default, because a cancelled load balancer blocks a new load balancer for about 1 month.
+- The new input `contabo_ccm` installs the [Contabo cloud controller manager](https://github.com/hayone1/contabo-cloud-controller-manager). The controller creates a Contabo load balancer for every Service with the class `contabo.com/load-balancer`. The controller needs the new input `contabo_ccm_credentials`.
+- The new output `load_balancer` shows the id, the address, the status and the cancel date of the load balancer.
+- The module needs the provider `hayone1/contabo` 0.4.0 or newer, because 0.4.0 adds the resource `contabo_load_balancer`.
+
 ## v0.1.1 (2026-11-09)
 
 Two fixes for the first build of a cluster with the Gateway API and cert-manager, and for clusters in an existing private network. Both problems showed up in the first production build with this module.
