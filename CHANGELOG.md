@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.2.0 (not released yet)
+## v0.2.0 (2026-12-16)
 
 This release adds the Contabo load balancer. **The load balancer is not stable.** The Contabo load balancer is part of Contabo Labs. Contabo can change the load balancer or its API at any time, and Contabo gives no SLA. Both new settings are off by default.
 
