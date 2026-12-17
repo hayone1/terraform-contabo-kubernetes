@@ -2,7 +2,7 @@
 
 ## v0.2.1 (not released yet)
 
-- The README warns that `load_balancer.point_dns = true` also moves a name that an HTTPRoute shares with a LoadBalancer Service. external-dns keeps only the record of the HTTPRoute, so the other ports of the Service stop working. A first production test lost the mail ports of a mail server in this way.
+- The README warns that `load_balancer.point_dns = true` also moves a name that an HTTPRoute shares with a LoadBalancer Service. The other ports of the Service then stop working. A first production test lost the mail ports of a mail server in this way. The README shows how to keep such a name on the Service. The cause of the production problem was the old annotation prefix `external-dns.alpha.kubernetes.io/`, which external-dns v0.22.0 and later ignore.
 
 ## v0.2.0 (2026-12-16)
 
