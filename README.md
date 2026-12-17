@@ -326,16 +326,100 @@ With `point_dns = true` (the default), external-dns points the names of the rout
 
 - **Only port 443.** The load balancer passes only port 443. Plain HTTP on port 80 does not work through the load balancer, so the redirect from HTTP to HTTPS of the Gateway is not reachable on the address of the load balancer. A browser that opens an old `http://` link gets no answer. Set `point_dns = false` to create the load balancer without moving the DNS records, for example to test the load balancer first.
 - **1 load balancer for each account.** During the Labs phase, Contabo allows only 1 load balancer in each location, and the only location is `EU`. A cancelled load balancer also counts until its cancel date. If the account already has a load balancer, import the load balancer instead of creating a new one. See [Import an existing load balancer](#import-an-existing-load-balancer).
-- **Names of other services move too.** With `point_dns = true`, every name of an HTTPRoute on the Gateway points to the load balancer. A name can also serve other ports through a LoadBalancer Service, for example `mail.example.com` for a mail server and its webmail. The load balancer has only port 443, so the other ports stop working when the name moves. To keep such a name on the Service, do these two steps:
-  1. Put `external-dns.kubernetes.io/hostname: mail.example.com` on the Service.
-  2. Put `external-dns.kubernetes.io/controller: none` on the HTTPRoute of the name. external-dns then ignores the HTTPRoute.
-
-  The webmail still works, because the Gateway listens on port 443 of every ingress node. Use the prefix `external-dns.kubernetes.io/`. external-dns v0.22.0 and later ignore annotations with the old prefix `external-dns.alpha.kubernetes.io/`, and the name then moves to the load balancer without a warning.
+- **Names of other services move too.** With `point_dns = true`, every name of an HTTPRoute on the Gateway points to the load balancer. A name can also serve other ports through a LoadBalancer Service, for example `mail.example.com` for a mail server and its webmail. The load balancer has only port 443, so the other ports stop working when the name moves. A mail server needs extra steps. See [Run a mail server next to the load balancer](#run-a-mail-server-next-to-the-load-balancer).
 - **Acceptance of the conditions.** Contabo creates a load balancer only after you accept the no-SLA notice of Contabo Labs and the general terms of Contabo. `accept_labs_conditions = true` accepts both conditions. An imported load balancer does not need the value.
 - **No active health checks.** The load balancer keeps sending connections to an ingress node that does not answer, until the connections fail. In a test, about 17% of the requests failed while 1 of 2 servers did not answer. Remove a broken ingress node from the cluster quickly.
 - **Other source addresses.** The ingress nodes see connections from Contabo addresses, for example `84.39.150.2`, not from the clients. The load balancer passes TLS without decryption, so the Gateway cannot see the address of the client.
 - **The ports stay open on the nodes.** The module keeps the ports 80 and 443 open on the ingress nodes. Contabo does not publish the source addresses of the load balancer, so the firewalls cannot allow only the load balancer.
 - **A destroy keeps the load balancer.** Contabo has no API call that deletes a load balancer at once. A cancelled load balancer stays for about 1 month and blocks a new load balancer during that time. So by default (`cancel_on_destroy = false`), `terraform destroy` keeps the load balancer, and a new cluster can import the load balancer again.
+
+### Run a mail server next to the load balancer
+
+A mail server needs a direct connection to the nodes. The load balancer cannot carry mail for two reasons:
+
+- The load balancer has only port 443. A mail server needs other ports, for example 25 (SMTP), 465 (SMTP submission with TLS) and 993 (IMAP with TLS).
+- The load balancer hides the address of the client. Spam checks need the real address of the sending server.
+
+The solution is to split the names. The name of the mail server, for example `mail.example.com`, points at the public addresses of the ingress nodes. Every other name points at the load balancer. The webmail can still use `mail.example.com`, because the Gateway also listens on port 443 of every ingress node.
+
+| Name | Points at | Who sets the record |
+|------|-----------|---------------------|
+| `mail.example.com` (MX target, IMAP, SMTP and webmail) | The public addresses of the ingress nodes | The LoadBalancer Service of the mail server |
+| `example.com`, `www.example.com` and other HTTPS names | The address of the load balancer | The Gateway, through `point_dns = true` |
+| `autoconfig.example.com`, `mta-sts.example.com` | The address of the load balancer | The Gateway. These names only need HTTPS. |
+
+Follow these steps before you set `point_dns = true`. If you already use `point_dns = true`, set `point_dns = false` first, and turn the value on again after step 6.
+
+1. Open the mail ports with the input `public_ports`, for example `public_ports = [80, 443, 25, 465, 993]`. The module opens these ports in the Talos host firewall and in the Contabo firewall of the ingress nodes.
+2. Give the mail server a Service of the type `LoadBalancer` with `externalTrafficPolicy: Local`. Cilium gives the Service the addresses of the nodes (node IPAM), and `Local` keeps the real address of the client.
+3. Put these two annotations on the Service:
+   - `external-dns.kubernetes.io/hostname: mail.example.com`
+   - `external-dns.kubernetes.io/target` with the public addresses of all ingress nodes, separated by commas. The section "Why the record holds every ingress node" explains the reason.
+4. Put `external-dns.kubernetes.io/controller: none` on the HTTPRoute of `mail.example.com`. external-dns then ignores the HTTPRoute for this name. The HTTPRoute still serves the webmail.
+5. Leave the HTTPRoutes of the other mail names, for example `autoconfig` and `mta-sts`, without this annotation. These names can use the load balancer.
+6. Wait about 2 minutes, and check the owner of the record:
+
+   ```shell
+   dig +short TXT extdns-a.mail.example.com @ns1.contabo.net
+   ```
+
+   The answer must contain `external-dns/resource=service/<namespace>/<service name>`. If the answer contains `httproute/`, the HTTPRoute still owns the name. Do not set `point_dns = true` in that case, because the mail name would move to the load balancer.
+
+An example of the Service and the HTTPRoute:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: mail
+  namespace: mail
+  annotations:
+    external-dns.kubernetes.io/hostname: mail.example.com
+    # The public addresses of all ingress nodes.
+    external-dns.kubernetes.io/target: 203.0.113.10,203.0.113.11
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: mail-server
+  ports:
+    - { name: smtp, port: 25, targetPort: 25 }
+    - { name: submissions, port: 465, targetPort: 465 }
+    - { name: imaps, port: 993, targetPort: 993 }
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: webmail
+  namespace: mail
+  annotations:
+    # The Service above owns the DNS record of mail.example.com.
+    external-dns.kubernetes.io/controller: none
+spec:
+  parentRefs:
+    - { name: public, namespace: gateway, sectionName: https-wildcard }
+  hostnames:
+    - mail.example.com
+  rules:
+    - backendRefs:
+        - { name: webmail, port: 8080 }
+```
+
+#### Use the new annotation prefix
+
+Use the prefix `external-dns.kubernetes.io/` for every external-dns annotation. external-dns v0.22.0 and later ignore annotations with the old prefix `external-dns.alpha.kubernetes.io/`, and external-dns gives no warning. With the old prefix, the HTTPRoute keeps the name of the mail server. The name then moves to the load balancer together with the other names, and incoming mail stops. A first production test lost incoming mail for about 10 minutes in this way.
+
+#### Why the record holds every ingress node
+
+With `externalTrafficPolicy: Local`, the mail ports only answer on the node that runs the mail server. The other ingress nodes refuse the connection at once. Mail servers and most mail apps then try the next address of the record, so the mail still arrives.
+
+A record with only the node of the mail server looks better, but the record would be wrong for a long time after the mail server moves to another node. The Contabo name servers answer with a TTL of 3600 seconds, also when the Contabo API stores a shorter TTL. Resolvers can therefore keep the old address for up to 1 hour, for example after a Talos upgrade moves the mail server.
+
+#### Other things to check
+
+- **Reverse DNS.** Receiving mail servers trust a sender more when the reverse DNS (PTR) record of the sending address names the mail server. Set the reverse DNS of every ingress node to `mail.example.com` in the Contabo control panel or with `PUT https://api.contabo.com/v1/dns/ptrs/<address>`. The module does not set reverse DNS.
+- **New ingress nodes.** When an ingress node gets a new address, change the target annotation and the reverse DNS.
+- **Health checks of the mail ports.** A check that connects to `mail.example.com` fails on every node without the mail server. Point such a check at the address of the node that runs the mail server.
 
 ### Import an existing load balancer
 

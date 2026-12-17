@@ -1,8 +1,9 @@
 # Changelog
 
-## v0.2.1 (not released yet)
+## v0.2.1 (2026-12-17)
 
-- The README warns that `load_balancer.point_dns = true` also moves a name that an HTTPRoute shares with a LoadBalancer Service. The other ports of the Service then stop working. A first production test lost the mail ports of a mail server in this way. The README shows how to keep such a name on the Service. The cause of the production problem was the old annotation prefix `external-dns.alpha.kubernetes.io/`, which external-dns v0.22.0 and later ignore.
+- The README warns that `load_balancer.point_dns = true` also moves a name that an HTTPRoute shares with a LoadBalancer Service. The other ports of the Service then stop working. A first production test lost the mail ports of a mail server in this way. The cause of the production problem was the old annotation prefix `external-dns.alpha.kubernetes.io/`, which external-dns v0.22.0 and later ignore.
+- The new README section "Run a mail server next to the load balancer" shows how a mail server keeps its name on the ingress nodes while the other names use the load balancer. The section also explains why the record should hold every ingress node: the Contabo name servers answer with a TTL of 3600 seconds, also when the API stores a shorter TTL.
 
 ## v0.2.0 (2026-12-16)
 
