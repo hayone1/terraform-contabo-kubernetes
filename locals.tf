@@ -65,6 +65,14 @@ locals {
   # them.
   storage_vps_products = ["V93", "V96", "V99", "V102", "V105"]
 
+  # Contabo product ids of dedicated servers (VDS).
+  vds_products = ["V8", "V9", "V10", "V11", "V16"]
+
+  # The private networking add-on has a different id for each product family.
+  # Contabo silently drops an add-on id of the other family, and the instance
+  # then has no private networking.
+  private_networking_add_on = { vps = "1477", vds = "1489" }
+
   # Instance addresses. The values are unknown until the instances exist.
   public_ipv4 = { for key, instance in contabo_instance.node : key => instance.ip_config[0].v4[0].ip }
   public_ipv4_config = {

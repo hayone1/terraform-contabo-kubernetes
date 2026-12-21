@@ -476,6 +476,30 @@ run "new_instances_order_private_networking" {
   }
 }
 
+# A VDS needs another add-on id than a VPS. Contabo drops the id of the other
+# product family without an error.
+run "new_vds_instances_order_the_vds_private_networking" {
+  command = plan
+
+  variables {
+    worker_pools = [{
+      name       = "w"
+      product_id = "V8"
+      count      = 1
+    }]
+  }
+
+  assert {
+    condition     = [for addon in contabo_instance.node["w-1"].add_ons : addon.id] == ["1489"]
+    error_message = "A new VDS instance must order the VDS private networking add-on 1489."
+  }
+
+  assert {
+    condition     = [for addon in contabo_instance.node["cp-1"].add_ons : addon.id] == ["1477"]
+    error_message = "A new VPS instance must order the VPS private networking add-on 1477."
+  }
+}
+
 run "longhorn_only_on_workers" {
   command = plan
 

@@ -168,13 +168,11 @@ locals {
     local.longhorn_v2 ? [local.longhorn_v2_storage_class] : [],
     local.longhorn_backup_documents,
   )) : ""
-
-  # Dedicated servers (VDS) have their own CPU cores. On a VPS, the busy cores
-  # of v2 take CPU time from the other customers of the host, and the host
-  # takes it back.
-  vds_products = ["V8", "V9", "V10", "V11", "V16"]
 }
 
+# Dedicated servers (VDS, local.vds_products) have their own CPU cores. On a
+# VPS, the busy cores of v2 take CPU time from the other customers of the
+# host, and the host takes it back.
 check "longhorn_v2_on_vds" {
   assert {
     condition     = !local.longhorn_v2 || var.longhorn.v2.interrupt_mode || alltrue([for key in local.longhorn_keys : contains(local.vds_products, coalesce(contabo_instance.node[key].product_id, "-"))])

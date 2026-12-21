@@ -152,7 +152,7 @@ A cluster with one control plane node loses the whole cluster in a reinstall of 
 
 ### Private network
 
-By default, the module creates a private network for the cluster and adds every node. The provider orders the private networking add-on for every instance that lacks it. Contabo charges for this add-on every month.
+By default, the module creates a private network for the cluster and adds every node. The provider orders the private networking add-on for every instance that lacks it. Contabo charges for this add-on every month. The add-on has a different id for each product family: a new Cloud VPS gets the add-on `1477`, and a new dedicated server (VDS) gets the add-on `1489`. The VDS add-on costs more. Contabo drops an add-on id of the wrong family without an error, so the module picks the id from the product.
 
 `private_network.existing_id` uses a network that already exists. The module then never changes that network, so every node must already be a member. This setting only works with adopted instances. In an existing network, the nodes only trust the private addresses of the other nodes, because the network can hold other servers.
 

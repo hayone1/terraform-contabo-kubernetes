@@ -29,9 +29,14 @@ resource "contabo_instance" "node" {
 
   # A node can only join a private network with the private networking
   # add-on. New instances order the add-on together with the instance.
-  # Adopted instances must already have the add-on.
+  # Adopted instances must already have the add-on. VPS and VDS products use
+  # different add-on ids.
   dynamic "add_ons" {
-    for_each = each.value.adopted ? [] : ["1477"]
+    for_each = each.value.adopted ? [] : [
+      contains(local.vds_products, coalesce(each.value.product_id, "-"))
+      ? local.private_networking_add_on.vds
+      : local.private_networking_add_on.vps
+    ]
     content {
       id       = add_ons.value
       quantity = 1

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.2 (2026-12-21)
+
+- New dedicated servers (VDS, the products `V8`, `V9`, `V10`, `V11` and `V16`) now order the VDS private networking add-on `1489`. Before this release, the module ordered the Cloud VPS add-on `1477` for every new instance. Contabo drops an add-on id of the wrong product family without an error. A test showed this with the VDS id on a Cloud VPS. A new VDS therefore probably got no private networking and could not join the private network of the cluster. Cloud VPS instances still get `1477`. Adopted instances are not affected, because the module orders no add-on for them.
+
 ## v0.2.1 (2026-12-17)
 
 - The README warns that `load_balancer.point_dns = true` also moves a name that an HTTPRoute shares with a LoadBalancer Service. The other ports of the Service then stop working. A first production test lost the mail ports of a mail server in this way. The cause of the production problem was the old annotation prefix `external-dns.alpha.kubernetes.io/`, which external-dns v0.22.0 and later ignore.
