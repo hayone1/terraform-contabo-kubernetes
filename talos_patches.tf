@@ -60,6 +60,43 @@ locals {
     )
   }
 
+  # The Contabo firewall allows the whole private network. An existing
+  # network can hold other servers, so "everybody" (0.0.0.0/0) then
+  # excludes the private network. Talos applies an "except" to every
+  # subnet of a rule, so the excluded "everybody" gets its own rule
+  # "<name>-any", and the nodes (trusted_cidrs) keep their access.
+  firewall_patches = {
+    for key, rules in merge(local.firewall_rules, { (local.autoscaler_rule_set) = local.firewall_rules_all_nodes }) : key => flatten([for rule in rules : [
+      for part in [
+        {
+          name    = rule.name
+          subnets = [for subnet in distinct(rule.subnets) : subnet if !(subnet == "0.0.0.0/0" && var.private_network.existing_id != null)]
+          except  = null
+        },
+        {
+          name    = "${rule.name}-any"
+          subnets = contains(rule.subnets, "0.0.0.0/0") && var.private_network.existing_id != null ? ["0.0.0.0/0"] : []
+          except  = local.private_network_cidr
+        },
+        ] : yamlencode({
+          apiVersion = "v1alpha1"
+          kind       = "NetworkRuleConfig"
+          name       = part.name
+          # Talos wants single ports as numbers and ranges as strings.
+          # Terraform turns a list with both kinds into strings, so every
+          # port is decoded on its own.
+          portSelector = {
+            ports    = [for port in rule.ports : jsondecode(can(tonumber(port)) ? tostring(port) : jsonencode(port))]
+            protocol = rule.protocol
+          }
+          ingress = [for subnet in part.subnets : merge(
+            { subnet = subnet },
+            part.except == null ? {} : { except = part.except },
+          )]
+      }) if length(part.subnets) > 0
+    ]])
+  }
+
   # Talos cannot delete single labels or taints whose names contain dots, so
   # the module replaces the whole KubeNodeConfig document. These are the
   # labels and taints that Talos would generate.
@@ -158,40 +195,7 @@ locals {
         }),
         yamlencode({ apiVersion = "v1alpha1", kind = "NetworkDefaultActionConfig", ingress = "block" }),
       ],
-      # The Contabo firewall allows the whole private network. An existing
-      # network can hold other servers, so "everybody" (0.0.0.0/0) then
-      # excludes the private network. Talos applies an "except" to every
-      # subnet of a rule, so the excluded "everybody" gets its own rule
-      # "<name>-any", and the nodes (trusted_cidrs) keep their access.
-      flatten([for rule in local.firewall_rules[key] : [
-        for part in [
-          {
-            name    = rule.name
-            subnets = [for subnet in distinct(rule.subnets) : subnet if !(subnet == "0.0.0.0/0" && var.private_network.existing_id != null)]
-            except  = null
-          },
-          {
-            name    = "${rule.name}-any"
-            subnets = contains(rule.subnets, "0.0.0.0/0") && var.private_network.existing_id != null ? ["0.0.0.0/0"] : []
-            except  = local.private_network_cidr
-          },
-          ] : yamlencode({
-            apiVersion = "v1alpha1"
-            kind       = "NetworkRuleConfig"
-            name       = part.name
-            # Talos wants single ports as numbers and ranges as strings.
-            # Terraform turns a list with both kinds into strings, so every
-            # port is decoded on its own.
-            portSelector = {
-              ports    = [for port in rule.ports : jsondecode(can(tonumber(port)) ? tostring(port) : jsonencode(port))]
-              protocol = rule.protocol
-            }
-            ingress = [for subnet in part.subnets : merge(
-              { subnet = subnet },
-              part.except == null ? {} : { except = part.except },
-            )]
-        }) if length(part.subnets) > 0
-      ]]),
+      local.firewall_patches[key],
       contains(local.longhorn_keys, key) ? local.longhorn_volume_patches : [],
       contains(local.tailscale_keys, key) ? [local.tailscale_patches[key]] : [],
       var.talos.discovery_service ? [] : [

@@ -193,6 +193,14 @@ resource "terraform_data" "validation" {
       error_message = "contabo_ccm needs contabo_ccm_credentials, because the controller changes load balancers through the Contabo API."
     }
     precondition {
+      condition     = !local.autoscaler_enabled || local.autoscaler_credentials != null
+      error_message = "autoscaler needs autoscaler_credentials or contabo_ccm_credentials, because the autoscaler installs, cancels and buys servers through the Contabo API."
+    }
+    precondition {
+      condition     = !local.autoscaler_enabled || var.private_network.existing_id != null
+      error_message = "autoscaler needs private_network.existing_id. Terraform would remove the autoscaler nodes from a private network that the module created, because the nodes are not in the list of Terraform."
+    }
+    precondition {
       condition     = var.gateway_api.domain == null || (var.gateway_api.enabled && var.cert_manager.enabled)
       error_message = "gateway_api.domain creates a Gateway with a certificate, so it needs gateway_api.enabled = true and cert_manager.enabled = true."
     }

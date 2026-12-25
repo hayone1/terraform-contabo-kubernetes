@@ -100,11 +100,44 @@ health() {
       fi
     done <<<"$NODE_ADDRESSES"
   fi
-  local args=(--control-plane-nodes "$control_plane" --wait-timeout 20m)
-  if [ -n "$workers" ]; then
-    args+=(--worker-nodes "$workers")
-  fi
-  talosctl -n "$BOOTSTRAP_NODE" -e "$BOOTSTRAP_NODE" health "${args[@]}"
+  # The check fails for a node that is not in its lists. The autoscaler can
+  # add or remove a node during the check, so the script reads the autoscaler
+  # nodes again every 5 minutes, for 20 minutes in total.
+  local attempt all
+  for attempt in 1 2 3 4; do
+    find_autoscaler_nodes
+    all="$workers${workers:+${autoscaler_nodes:+,}}$autoscaler_nodes"
+    local args=(--control-plane-nodes "$control_plane" --wait-timeout 5m)
+    if [ -n "$all" ]; then
+      args+=(--worker-nodes "$all")
+    fi
+    if talosctl -n "$BOOTSTRAP_NODE" -e "$BOOTSTRAP_NODE" health "${args[@]}"; then
+      return 0
+    fi
+    if [ "$attempt" -lt 4 ]; then
+      log "The cluster is not healthy yet. Checking again (attempt $((attempt + 1)) of 4) ..."
+    fi
+  done
+  return 1
+}
+
+# find_autoscaler_nodes writes the private addresses of the nodes from the
+# cluster autoscaler into the variable autoscaler_nodes, comma-separated.
+# Terraform does not know these nodes. Without an answer of the Kubernetes
+# API, for example during the first installation, the list is empty.
+#
+# Do not call kube in $(...): its trap would delete the talosconfig when the
+# subshell ends.
+autoscaler_nodes=""
+find_autoscaler_nodes() {
+  autoscaler_nodes=""
+  command -v kubectl >/dev/null 2>&1 || return 0
+  local list
+  list=$(mktemp)
+  kube "$BOOTSTRAP_NODE" get nodes -l autoscaler.contabo.com/node-group \
+    -o 'jsonpath={range .items[*]}{.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}' >"$list" 2>/dev/null || true
+  autoscaler_nodes=$(awk 'NF { printf "%s%s", separator, $1; separator = "," }' "$list")
+  rm -f "$list"
 }
 
 # talosctl prints the changes of every manifest. The changes can contain the
@@ -210,7 +243,7 @@ kube() {
     trap 'rm -f "$talosconfig" "$kubeconfig"' EXIT
   fi
   if [ ! -s "$kubeconfig" ]; then
-    talosctl -n "$peer" -e "$peer" kubeconfig --merge=false - >"$kubeconfig" 2>/dev/null
+    limit 60 talosctl -n "$peer" -e "$peer" kubeconfig --merge=false - >"$kubeconfig" 2>/dev/null
   fi
   kubectl --kubeconfig "$kubeconfig" --server "https://$(api_host "$peer"):6443" --request-timeout 30s "$@"
 }
