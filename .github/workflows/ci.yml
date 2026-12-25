@@ -63,4 +63,7 @@ jobs:
       - name: Check the shell scripts
         run: |
           shellcheck -s sh examples/rancher-entra-login/charts/rancher-entra-auth/files/rotate.sh
-          shellcheck -x scripts/*.sh tests/live/workload-identity/*.sh tests/live/cluster/*.sh tests/live/ha/*.sh tests/live/examples/*.sh
+          shellcheck -x scripts/*.sh tests/scripts/*.sh tests/live/workload-identity/*.sh tests/live/cluster/*.sh tests/live/ha/*.sh tests/live/examples/*.sh
+
+      - name: Test the upgrade script
+        run: bash tests/scripts/health.sh
