@@ -33,9 +33,11 @@ locals {
 
   # The nodes trust each other through these ranges. A network that the module
   # created only holds cluster nodes. An existing network can hold other
-  # servers, so the module then only trusts the addresses of the nodes.
+  # servers, so the module then only trusts the addresses of the nodes. The
+  # autoscaler adds nodes with addresses that nobody knows in advance, so the
+  # nodes then trust the whole network.
   trusted_cidrs = (
-    var.private_network.existing_id == null
+    var.private_network.existing_id == null || local.autoscaler_enabled
     ? [local.private_network_cidr]
     : [for key in sort(keys(local.nodes)) : "${local.private_ipv4[key]}/32"]
   )

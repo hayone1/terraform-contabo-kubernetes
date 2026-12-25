@@ -620,6 +620,86 @@ variable "contabo_ccm_credentials" {
   sensitive = true
 }
 
+variable "autoscaler" {
+  description = <<-EOT
+    The Kubernetes Cluster Autoscaler with the Contabo provider of hayone1/contabo-cloud-controller-manager. The autoscaler adds worker nodes when pods do not fit on the existing nodes, and removes the nodes when the cluster does not need the nodes any more.
+    **The autoscaler erases, cancels and can buy servers.** The autoscaler only changes servers with the Contabo tag cas-pool and servers that the autoscaler buys. Never put the tag cas-pool on a node of this module or on a server with data that you need. To give the autoscaler a server that you already pay for, put the tags cas-pool and cas-free on the server.
+    The autoscaler needs private_network.existing_id. Every node then trusts the whole private network, so only servers of this cluster may be in that network.
+    dry_run = true only shows the plan of the autoscaler in the ContaboMachine objects. The autoscaler then changes nothing.
+    node_groups lists the groups of nodes. product_id is the Contabo product, for example "V154". capacity is the size of a node, for example { cpu = "6", memory = "12Gi", "ephemeral-storage" = "200Gi" }. reserved is the part of the capacity that the system uses. taints maps a key to "value:Effect" or "Effect", as in worker_pools.
+    max_pool_servers is the largest number of servers with the tag cas-pool in the whole Contabo account. The autoscaler never buys a server above this number.
+    orders.enabled lets the autoscaler buy servers. The default is false. orders.max_per_day limits the orders in 24 hours. orders.period is the contract period in months.
+    cancel_policy is "immediate", "beforeRenewal" or "never". With "immediate", the autoscaler cancels a server right after the cluster released the server. Until the end of the paid month, the autoscaler can use the server again and then takes back the cancellation.
+    cluster_autoscaler_version must have the same minor version as kubernetes_version.
+    config_patches are extra Talos configuration patches (YAML) for the autoscaler nodes. The nodes also get talos.worker_config_patches.
+  EOT
+  type = object({
+    enabled       = optional(bool, false)
+    chart_version = optional(string, "0.2.0")
+    dry_run       = optional(bool, false)
+    node_groups = optional(list(object({
+      name       = string
+      product_id = string
+      min_size   = optional(number, 0)
+      max_size   = number
+      capacity   = map(string)
+      reserved   = optional(map(string), {})
+      labels     = optional(map(string), {})
+      taints     = optional(map(string), {})
+    })), [])
+    max_pool_servers   = optional(number, 1)
+    min_remaining_time = optional(string, "48h")
+    orders = optional(object({
+      enabled     = optional(bool, false)
+      max_per_day = optional(number, 1)
+      period      = optional(number, 1)
+    }), {})
+    cancel_policy              = optional(string, "immediate")
+    cluster_autoscaler_version = optional(string, "v1.36.2")
+    config_patches             = optional(list(string), [])
+    helm_values                = optional(any, {})
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = !var.autoscaler.enabled || length(var.autoscaler.node_groups) > 0
+    error_message = "autoscaler.node_groups needs at least 1 node group."
+  }
+  validation {
+    condition     = contains(["immediate", "beforeRenewal", "never"], var.autoscaler.cancel_policy)
+    error_message = "autoscaler.cancel_policy must be \"immediate\", \"beforeRenewal\" or \"never\"."
+  }
+  validation {
+    condition     = contains([1, 12, 24], var.autoscaler.orders.period)
+    error_message = "autoscaler.orders.period must be 1, 12 or 24 months."
+  }
+  validation {
+    condition     = alltrue([for group in var.autoscaler.node_groups : can(regex("^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$", group.name)) && group.min_size >= 0 && group.max_size >= group.min_size])
+    error_message = "Every node group needs a name with 1 to 30 lowercase letters, digits and hyphens, and 0 <= min_size <= max_size."
+  }
+  validation {
+    condition     = alltrue([for group in var.autoscaler.node_groups : contains(keys(group.capacity), "cpu") && contains(keys(group.capacity), "memory")])
+    error_message = "The capacity of every node group needs cpu and memory, for example { cpu = \"6\", memory = \"12Gi\" }."
+  }
+}
+
+variable "autoscaler_credentials" {
+  description = <<-EOT
+    Contabo API credentials for the autoscaler: client_id, client_secret, api_user and api_password. Without this value, the autoscaler uses contabo_ccm_credentials.
+    The module stores the credentials in a Secret in the namespace contabo-autoscaler. A second Secret in this namespace holds the worker configuration and a talosconfig with full access to every node. Do not give other people read access to this namespace.
+    The Secrets are inline manifests, so the credentials are also in the Talos configuration of the control plane nodes and in the Terraform state.
+  EOT
+  type = object({
+    client_id     = string
+    client_secret = string
+    api_user      = string
+    api_password  = string
+  })
+  default   = null
+  sensitive = true
+}
+
 variable "tailscale" {
   description = <<-EOT
     Tailscale gives admins a private path to the cluster through a tailnet, a private network of Tailscale. The module never routes cluster traffic through Tailscale.

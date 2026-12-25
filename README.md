@@ -19,6 +19,7 @@ The module works with Terraform 1.9 or newer and with OpenTofu 1.9 or newer.
 - **Longhorn (optional).** Longhorn keeps persistent volumes on the disks of the nodes, because Contabo has no cloud volumes. The V2 Data Engine of Longhorn is optional too.
 - **Ingress, certificates and DNS (optional).** The Gateway API of Cilium receives web traffic on the ingress nodes. cert-manager gets certificates from Let's Encrypt, and external-dns creates DNS records in Contabo DNS.
 - **A Contabo load balancer (optional, not stable).** A load balancer of Contabo Labs can receive the HTTPS traffic of the Gateway on its own address. The Contabo cloud controller manager can also create a load balancer for a Service.
+- **A cluster autoscaler (optional).** The autoscaler adds and removes worker nodes. The autoscaler uses servers again that are already paid for, and can buy servers within your limits.
 - **Admin access through Tailscale (optional).** Admins reach the Talos API and the Kubernetes API through a tailnet, and the public Kubernetes API can stay closed. The Tailscale Kubernetes operator lets admins log in with their Tailscale identity. The node agent also works with Headscale, a control server that you run yourself.
 - **Backups (optional).** talos-backup saves encrypted etcd snapshots, and Longhorn backs up the volumes, both into a bucket of a Contabo object storage.
 - **Graceful node removal.** Before Terraform erases or cancels a node, the module drains the node, removes the node from etcd and from Kubernetes, and wipes Talos.
@@ -154,7 +155,7 @@ A cluster with one control plane node loses the whole cluster in a reinstall of 
 
 By default, the module creates a private network for the cluster and adds every node. The provider orders the private networking add-on for every instance that lacks it. Contabo charges for this add-on every month. The add-on has a different id for each product family: a new Cloud VPS gets the add-on `1477`, and a new dedicated server (VDS) gets the add-on `1489`. The VDS add-on costs more. Contabo drops an add-on id of the wrong family without an error, so the module picks the id from the product.
 
-`private_network.existing_id` uses a network that already exists. The module then never changes that network, so every node must already be a member. This setting only works with adopted instances. In an existing network, the nodes only trust the private addresses of the other nodes, because the network can hold other servers.
+`private_network.existing_id` uses a network that already exists. The module then never changes that network, so every node must already be a member. This setting only works with adopted instances. In an existing network, the nodes only trust the private addresses of the other nodes, because the network can hold other servers. With the autoscaler, the nodes trust the whole network. See [Add and remove nodes automatically](#add-and-remove-nodes-automatically).
 
 ### Which ports are open
 
@@ -454,6 +455,51 @@ contabo_ccm_credentials = {
 
 The account can have only 1 load balancer. If `load_balancer.enabled` is true, the Gateway already has that load balancer, and the controller cannot create another one. The module writes the credentials of the controller into the Secret `contabo-ccm-credentials`. The Secret is an inline manifest, so the credentials are also in the Talos configuration and in the Terraform state.
 
+## Add and remove nodes automatically
+
+The cluster autoscaler adds a worker node when pods do not fit on the existing nodes. The autoscaler removes the node again when the cluster does not need the node any more. The module installs the [Kubernetes Cluster Autoscaler](https://github.com/kubernetes/autoscaler/tree/master/cluster-autoscaler) together with the [Contabo provider](https://github.com/hayone1/contabo-cloud-controller-manager/blob/main/docs/autoscaler.md).
+
+> [!WARNING]
+> **The autoscaler erases servers, cancels servers and can buy servers.** The autoscaler only changes servers with the Contabo tag `cas-pool` and servers that the autoscaler buys. Never put the tag `cas-pool` on a node of this module or on a server with data that you need.
+
+Contabo bills a server for a whole month. A server that leaves the cluster is therefore already paid for the rest of the month. The autoscaler erases and cancels such a server, and keeps the server in a pool. The next time that a cluster in the same Contabo account needs a node, the autoscaler takes the server from the pool and takes back the cancellation. The autoscaler buys a new server only when the pool has no free server and you turned on orders.
+
+```hcl
+private_network = { existing_id = "12345" }
+
+autoscaler = {
+  enabled          = true
+  max_pool_servers = 2
+  orders           = { enabled = true, max_per_day = 1 }
+
+  node_groups = [{
+    name       = "v154-eu"
+    product_id = "V154"
+    max_size   = 2
+    capacity   = { cpu = "6", memory = "12Gi", "ephemeral-storage" = "200Gi" }
+    reserved   = { cpu = "50m", memory = "900Mi", "ephemeral-storage" = "20Gi" }
+    taints     = { burst = "true:NoSchedule" }
+  }]
+}
+```
+
+Follow these steps to start:
+
+1. Set `dry_run = true` and run `terraform apply`. The autoscaler then only shows its plan.
+2. Start more pods than the cluster can hold. Run `kubectl -n contabo-autoscaler get contabomachines -o wide` and read the plan in the column `MESSAGE`.
+3. To give the autoscaler a server that you already pay for, put the Contabo tags `cas-pool` and `cas-free` on the server. The server needs the private networking add-on. The autoscaler erases the server.
+4. Set `dry_run = false` and run `terraform apply` again.
+
+### Things to know before you turn on the autoscaler
+
+- **The autoscaler needs `private_network.existing_id`.** Terraform removes every server that Terraform does not know from a private network that the module created. Thus the module refuses the autoscaler without an existing network.
+- **Every node trusts the whole private network.** Without the autoscaler, the nodes in an existing network only trust the addresses of the other nodes. Nobody knows the address of a new autoscaler node in advance, so the nodes then trust the whole network. Use a private network that holds only the servers of this cluster.
+- **The autoscaler gets its own Contabo firewall**, `<cluster>-autoscaler`. Terraform manages the rules of this firewall, and the autoscaler manages the list of servers. The firewall opens the Talos API only for the nodes of the cluster, because a new node accepts a configuration from anyone during the installation. To reach the Talos API of an autoscaler node, use a control plane node as the endpoint, for example `talosctl --endpoints <control plane> --nodes <private address> version`.
+- **Autoscaler nodes get no Longhorn volume, no public ports and no Tailscale agent.** The autoscaler erases the disk of a node that leaves the cluster. Thus no pod may keep its only copy of data on an autoscaler node. A taint on the node group keeps other pods away.
+- **An upgrade of Talos does not reach running autoscaler nodes.** A new `talos_version` changes only the nodes of Terraform and every new autoscaler node. To replace an old autoscaler node, move the pods away and let the autoscaler remove the node.
+- **The namespace `contabo-autoscaler` holds powerful secrets.** The namespace holds a talosconfig for every node and the Contabo credentials, which can buy and cancel servers. Do not give other people read access to Secrets in this namespace.
+- **Before `terraform destroy`**, scale down the pods and wait until the autoscaler released every node. Terraform does not know the autoscaler nodes, so Contabo would bill the remaining servers every month.
+
 ## Admin access through Tailscale
 
 [Tailscale](https://tailscale.com) connects your computer and the nodes in a tailnet, a private network that Tailscale encrypts with WireGuard. With Tailscale, admins do not need open public ports to reach the cluster. The module never sends traffic between the nodes or between pods through Tailscale.
@@ -582,6 +628,8 @@ To restore etcd, download a snapshot, decrypt it with `age -d -i backup-key.txt 
 | `load_balancer` | A Contabo load balancer in front of the Gateway. Not stable (Contabo Labs). | off |
 | `contabo_ccm` | The Contabo cloud controller manager for Services with the class `contabo.com/load-balancer`. Not stable. | off |
 | `contabo_ccm_credentials` | Contabo API credentials for the Contabo cloud controller manager (sensitive). | none |
+| `autoscaler` | The cluster autoscaler: node groups, limits for orders, and the time of cancellations. | off |
+| `autoscaler_credentials` | Contabo API credentials for the autoscaler (sensitive). | `contabo_ccm_credentials` |
 | `workload_identity` | Workload identity settings. | off |
 | `tailscale` | The Tailscale node agent and the Tailscale operator, or Headscale with `login_server`. | off |
 | `tailscale_auth_key` | The auth key of the node agent (sensitive). | none |
@@ -617,6 +665,7 @@ The file [variables.tf](variables.tf) describes every setting in detail.
 - Contabo bills every new instance for the whole contract period (`new_instance_period`, by default 1 month). `terraform destroy` cancels new instances, but Contabo still bills the rest of the period.
 - The private networking add-on costs money for every node, every month.
 - The module needs no custom image storage, because the module starts Talos from a standard Ubuntu installation.
+- The autoscaler can buy servers when you set `autoscaler.orders.enabled = true`. Contabo bills each server for at least 1 month. `max_pool_servers` limits the number of servers, and `orders.max_per_day` limits the orders in 24 hours.
 - Backups use space in the object storage. Contabo bills the object storage by its size.
 - During the Labs phase, the Contabo load balancer is free. Contabo can start to bill the load balancer later.
 
@@ -624,7 +673,7 @@ The file [variables.tf](variables.tf) describes every setting in detail.
 
 - The Terraform state holds the Talos machine secrets, the admin certificates, the SSH key of the installation and the VNC passwords. Anyone with the state controls the cluster. Keep the state in a protected backend, for example an S3 bucket with encryption and limited access.
 - Losing the state loses the machine secrets. A new `talos_machine_secrets` resource means a new cluster, so back up the state.
-- The Contabo API credentials can cancel every server of the account. Keep them out of the cluster.
+- The Contabo API credentials can cancel every server of the account. Keep them out of the cluster, unless you use `contabo_ccm` or `autoscaler`, which need credentials.
 - The Tailscale keys and the S3 credentials of the backups are in the Terraform state and in the Talos configuration of the nodes.
 - Without the Contabo firewall, a new node accepts a configuration from anyone during the installation. The module therefore refuses `contabo_firewall.enabled = false` unless you also set `installer.allow_unprotected_install = true`.
 
@@ -652,9 +701,9 @@ A pool with `count` always removes its highest key, so the node `cp-1` of a coun
 
 An instance can be a member of several Contabo private networks. The module configures only one private interface (`private_network.interface`, by default `eth1`). Do not use instances that are in more than one private network.
 
-### The cluster cannot grow on its own
+### New nodes need minutes
 
-Contabo bills by the month and needs minutes to deliver a server, so the module has no cluster autoscaler. Change `count` to add or remove nodes.
+A node from the autoscaler needs about 6 minutes until the node is ready, and sometimes longer. Contabo sometimes needs 16 minutes for one installation. Keep enough free space on the Terraform nodes for a sudden load, or change `count` before the load comes.
 
 ### Removing a node
 

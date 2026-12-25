@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.0 (not released yet)
+
+This release adds the cluster autoscaler. The autoscaler is off by default.
+
+- The new input `autoscaler` installs the Kubernetes Cluster Autoscaler with the Contabo provider of `contabo-cloud-controller-manager` v0.2.0. The autoscaler adds worker nodes when pods do not fit, and removes the nodes when the cluster does not need the nodes any more. The autoscaler erases and cancels a released server, and uses the server again until the end of the paid month. The autoscaler buys servers only with `orders.enabled = true`.
+- The new input `autoscaler_credentials` holds the Contabo API credentials of the autoscaler. Without this input, the autoscaler uses `contabo_ccm_credentials`.
+- With the autoscaler, the nodes in an existing private network trust the whole network instead of only the addresses of the other nodes. Without the autoscaler, nothing changes.
+
 ## v0.2.2 (2026-12-21)
 
 - New dedicated servers (VDS, the products `V8`, `V9`, `V10`, `V11` and `V16`) now order the VDS private networking add-on `1489`. Before this release, the module ordered the Cloud VPS add-on `1477` for every new instance. Contabo drops an add-on id of the wrong product family without an error. A test showed this with the VDS id on a Cloud VPS. A new VDS therefore probably got no private networking and could not join the private network of the cluster. Cloud VPS instances still get `1477`. Adopted instances are not affected, because the module orders no add-on for them.

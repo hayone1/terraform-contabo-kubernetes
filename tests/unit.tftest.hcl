@@ -699,6 +699,84 @@ run "contabo_ccm_needs_credentials" {
   expect_failures = [terraform_data.validation]
 }
 
+run "autoscaler" {
+  command = plan
+
+  variables {
+    control_plane_pools     = [{ name = "cp", existing_instances = { "1" = "100" } }]
+    adoption                = { allow_reinstall = true }
+    private_network         = { existing_id = "12345" }
+    admin_access            = { cidrs = ["0.0.0.0/0"], allow_world = true, include_runner_ip = false }
+    contabo_ccm_credentials = { client_id = "INT-1", client_secret = "s", api_user = "u@example.com", api_password = "p" }
+    autoscaler = {
+      enabled          = true
+      max_pool_servers = 2
+      node_groups = [{
+        name       = "v154-eu"
+        product_id = "V154"
+        max_size   = 2
+        capacity   = { cpu = "6", memory = "12Gi" }
+        labels     = { "example.com/tier" = "burst" }
+        taints     = { dedicated = "burst:NoSchedule", spot = "PreferNoSchedule" }
+      }]
+    }
+  }
+
+  assert {
+    condition     = contains([for manifest in local.inline_manifests : manifest.name], "contabo-autoscaler")
+    error_message = "The autoscaler must be an inline manifest."
+  }
+  assert {
+    condition     = nonsensitive(local.autoscaler_credentials.api_user) == "u@example.com"
+    error_message = "The autoscaler must use the credentials of the Contabo CCM by default."
+  }
+  assert {
+    condition     = local.autoscaler_config.orders.enabled == false && local.autoscaler_config.privateNetworkId == 12345 && local.autoscaler_config.pool.maxServers == 2
+    error_message = "The autoscaler must not buy servers by default, and must use the private network of the cluster."
+  }
+  assert {
+    condition = jsonencode(local.autoscaler_config.nodeGroups[0].taints) == jsonencode([
+      { effect = "NoSchedule", key = "dedicated", value = "burst" },
+      { effect = "PreferNoSchedule", key = "spot" },
+    ])
+    error_message = "The taints must have the Kubernetes format."
+  }
+  assert {
+    condition     = local.trusted_cidrs == ["10.0.0.0/22"]
+    error_message = "The nodes must trust the whole private network, because nobody knows the address of a new autoscaler node."
+  }
+  assert {
+    condition     = length(contabo_firewall.autoscaler) == 1 && contabo_firewall.autoscaler[0].instance_ids == null && flatten([for rule in contabo_firewall.autoscaler[0].rules[0].inbound : rule.src_cidr[0].ipv4 if rule.display_name == "talos-api"]) == ["203.0.113.10/32"]
+    error_message = "The autoscaler needs its own firewall, which only opens the Talos API for the nodes, also when admin_access allows everybody."
+  }
+  assert {
+    condition = alltrue([
+      for patch in local.autoscaler_patches : !strcontains(patch, "HostnameConfig") && !strcontains(patch, "LinkConfig")
+    ]) && anytrue([for patch in local.autoscaler_patches : strcontains(patch, "NetworkRuleConfig") && strcontains(patch, "10.0.0.0/22")])
+    error_message = "The worker configuration must have the Talos firewall and no setting of one single node."
+  }
+}
+
+run "autoscaler_needs_an_existing_network" {
+  command = plan
+
+  variables {
+    autoscaler_credentials = { client_id = "INT-1", client_secret = "s", api_user = "u@example.com", api_password = "p" }
+    autoscaler             = { enabled = true, node_groups = [{ name = "a", product_id = "V154", max_size = 1, capacity = { cpu = "6", memory = "12Gi" } }] }
+  }
+
+  expect_failures = [terraform_data.validation]
+}
+
+run "autoscaler_is_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(contabo_firewall.autoscaler) == 0 && !contains([for manifest in local.inline_manifests : manifest.name], "contabo-autoscaler")
+    error_message = "The module must not install the autoscaler by default."
+  }
+}
+
 run "external_dns_needs_credentials" {
   command = plan
 

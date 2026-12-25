@@ -109,6 +109,7 @@ locals {
       { name = "talos-cloud-controller-manager", contents = data.helm_template.talos_ccm.manifest },
     ],
     local.contabo_ccm_enabled ? [{ name = "contabo-cloud-controller-manager", contents = local.contabo_ccm_manifest }] : [],
+    local.autoscaler_enabled ? [{ name = "contabo-autoscaler", contents = local.autoscaler_manifest }] : [],
     var.metrics_server.enabled ? [{ name = "metrics-server", contents = data.helm_template.metrics_server[0].manifest }] : [],
     var.longhorn.enabled ? [{ name = "longhorn", contents = local.longhorn_manifest }] : [],
     [for manifest in local.ingress_manifests : manifest if manifest.name != "gateway-api-crds"],
